@@ -188,7 +188,7 @@ function DashboardApp({ user, authEnabled, onLogout }: { user: UsuarioSesion | n
     };
 
     void cargar();
-    const refresh = window.setInterval(() => void cargar(), 30_000);
+    const refresh = window.setInterval(() => void cargar(), 90_000);
     return () => window.clearInterval(refresh);
   }, []);
 

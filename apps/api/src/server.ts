@@ -114,7 +114,10 @@ function incidenciasOperativas() {
 let lastFalconSyncAt: string | null = null;
 let lastFalconSyncError: string | null = null;
 let syncRunning = false;
-let flowCache: { date: string; expiresAt: number; groups: ReturnType<typeof crearFlujoOperativo>; summary: ReturnType<typeof resumenDeFlujo> } | null = null;
+type FlujoDashboardCache = { date: string; expiresAt: number; groups: ReturnType<typeof crearFlujoOperativo>; summary: ReturnType<typeof resumenDeFlujo> };
+let flowCache: FlujoDashboardCache | null = null;
+// Una sola consulta GITS se comparte entre las pantallas que actualizan a la vez.
+let flowLoadInProgress: { date: string; promise: Promise<FlujoDashboardCache> } | null = null;
 // GITS puede responder con demora puntual. Conservamos la última lectura
 // correcta del mismo día para no reemplazar pesajes reales por ceros en TV.
 let lastGitsFlow: { date: string; movements: Awaited<ReturnType<typeof consultarFlujoDiarioGits>> } | null = null;
@@ -139,23 +142,33 @@ async function cargarFlujoDashboard() {
   const date = fechaReporteActual();
   if (modoDemostracion()) {
     const groups = crearFlujoOperativo(operacionesDemo, movimientosDemo);
-    return { date, expiresAt: Date.now() + 25_000, groups, summary: resumenDeFlujo(operacionesDemo, groups, date) };
+    return { date, expiresAt: Date.now() + 80_000, groups, summary: resumenDeFlujo(operacionesDemo, groups, date) };
   }
   if (flowCache && flowCache.date === date && flowCache.expiresAt > Date.now()) return flowCache;
-  const citas = await listarOperaciones();
-  let movements: Awaited<ReturnType<typeof consultarFlujoDiarioGits>> = [];
-  if (process.env.GITS_SYNC_ENABLED === 'true') {
-    try {
-      movements = await consultarFlujoDiarioGits(date, 1_000);
-      lastGitsFlow = { date, movements };
-    } catch {
-      // Conserva la última foto válida de GITS del mismo día. Si el servicio
-      // cae momentáneamente, TV sigue mostrando la operación conocida.
-      movements = lastGitsFlow?.date === date ? lastGitsFlow.movements : [];
+  if (flowLoadInProgress?.date === date) return flowLoadInProgress.promise;
+  const promise = (async () => {
+    const citas = await listarOperaciones();
+    let movements: Awaited<ReturnType<typeof consultarFlujoDiarioGits>> = [];
+    if (process.env.GITS_SYNC_ENABLED === 'true') {
+      try {
+        movements = await consultarFlujoDiarioGits(date, 1_000);
+        lastGitsFlow = { date, movements };
+      } catch {
+        // Conserva la última foto válida de GITS del mismo día. Si el servicio
+        // cae momentáneamente, TV sigue mostrando la operación conocida.
+        movements = lastGitsFlow?.date === date ? lastGitsFlow.movements : [];
+      }
     }
+    const groups = crearFlujoOperativo(citas, movements);
+    flowCache = { date, expiresAt: Date.now() + 80_000, groups, summary: resumenDeFlujo(citas, groups, date) };
+    return flowCache;
+  })();
+  flowLoadInProgress = { date, promise };
+  try {
+    return await promise;
+  } finally {
+    if (flowLoadInProgress?.promise === promise) flowLoadInProgress = null;
   }
-  flowCache = { date, expiresAt: Date.now() + 25_000, groups: crearFlujoOperativo(citas, movements), summary: resumenDeFlujo(citas, crearFlujoOperativo(citas, movements), date) };
-  return flowCache;
 }
 
 async function enriquecerMaritimasConGits(maritimas: Awaited<ReturnType<typeof leerOperacionesMaritimas>>) {
